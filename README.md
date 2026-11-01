@@ -8,6 +8,12 @@
 
 Our goal is to help players reduce neural-rendering GPU overhead while keeping image quality they enjoy. We start with Wuthering Waves and welcome test reports, settings, visual comparisons and code contributions. Releases provide the lightweight deployment-helper preview `v0.2.0-deployer-preview`; the source repository contains no binaries. File-deployment checks pass, while broader hardware support and controlled in-game A/B results remain open community work. The installed local build has user acceptance.
 
+## 三遍画质与暗部保护预设
+
+新增 [Generic 10.8.0 三遍 NR 预设与调试记录](docs/THREE_PASS_SHADOW_GUARD.zh-CN.md)：保留同一帧连续三遍处理，以 67% 内部处理比例减少 NR 开销，并限制背光场景中 NR 额外增加的暗化。2026-10-31 重启应用暗部保护后获得本机使用者认可；全场景画质、参考视频质感及最终配置的性能仍需进一步验证。
+
+这份参数文件适用于文档列出的 Generic 插件和运行库。原有缓存方案与发布的部署助手继续使用各自的版本；完整说明和参数文件见上述链接。
+
 ## 玩家怎样参与
 
 - **想了解和使用：**先看 [玩家指南](docs/PLAYERS.zh-CN.md)，了解当前版本、F8 控制和使用流程。
@@ -42,6 +48,7 @@ Our goal is to help players reduce neural-rendering GPU overhead while keeping i
 - `swapper/`：上游 Swapper 源码及鸣潮安装流程。
 - `native/`：NR 缓存、GPU 提交检查、控制接口及测试。
 - `overlay/`：原生 F8 面板。
+- `presets/`：按插件版本记录的可移植 NR 参数预设。
 - `deploy/`：轻量部署助手、目标路径绑定、固定来源提取与发布包构建。
 - `build/`：固定依赖版本、编译与本地插件准备方法。
 - `tests/gpu/`、`validation/`：独立 GPU/CPU 测试、数值结果与测试条件。
