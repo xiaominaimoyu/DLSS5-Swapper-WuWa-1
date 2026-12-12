@@ -28,10 +28,31 @@ const COMPONENTS = {
   loader: { name: 'dxgi.dll', source: 'reshade-vulkan/ReShade64.dll', hash: '0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7' },
   runtime: { name: 'nvngx_dlssnr.dll', source: 'streamline/nvngx_dlssnr.dll', hash: '8270b350cd82de5ce89806872cdd6b6a9249b80836b91bbeb3573470744cc206' }
 };
+// The on/off switch never deletes the loader: it only renames it next to
+// itself, so the game falls back to its own dxgi and the plugin can be turned
+// back on without a reinstall. The suffix is the same one the standalone
+// DLSS5-Toggle tool uses, so both can drive the same installation.
+const LOADER_NAME = COMPONENTS.loader.name;
+const LOADER_OFF_NAME = 'dxgi.dll.dlss5-off';
 const canonical = file => path.win32.normalize(String(file || '')).toLowerCase();
-const targetFor = root => typeof root === 'string' && path.isAbsolute(root) ? path.join(path.resolve(root), TARGET_RELATIVE) : null;
-const isTarget = (file, selectedRoot) => Boolean(targetFor(selectedRoot) && canonical(file) === canonical(targetFor(selectedRoot)));
-const isRoot = root => Boolean(targetFor(root) && fs.existsSync(targetFor(root)));
+// Library discovery hands back the Unreal root itself (`...\Wuthering Waves
+// Game`), while TARGET_RELATIVE assumes its parent. Accept both, or a folder
+// picked through the dialog is silently disqualified from this route.
+const GAME_ROOT_NAME = 'wuthering waves game';
+const GAME_ROOT_RELATIVE = path.join('Client', 'Binaries', 'Win64', 'Client-Win64-Shipping.exe');
+const targetFor = root => {
+  if (typeof root !== 'string' || !path.isAbsolute(root)) return null;
+  const resolved = path.resolve(root);
+  const relative = path.basename(resolved).toLowerCase() === GAME_ROOT_NAME ? GAME_ROOT_RELATIVE : TARGET_RELATIVE;
+  return path.join(resolved, relative);
+};
+const isTarget = (file, selectedRoot) => { const target = targetFor(selectedRoot); return Boolean(target) && canonical(file) === canonical(target); };
+const isRoot = root => { const target = targetFor(root); return Boolean(target) && fs.existsSync(target); };
+// The staged bundle records an absolute path from the machine that compiled the
+// native add-on. Only its position inside the game tree travels to another
+// install; the drive letter and the folder it was installed under do not.
+const TARGET_TAIL = canonical(TARGET_RELATIVE);
+const targetTail = file => { const text = canonical(file), at = text.lastIndexOf(path.win32.sep + TARGET_TAIL); return at === -1 ? null : text.slice(at + 1); };
 const fail = (message, code = 'errWuWaIntegration') => Object.assign(new Error(message), { code });
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function pinned(file, hash) {
@@ -48,7 +69,7 @@ function plan(resourcesRoot, exePath, selectedRoot) {
   if (spec.schema !== 1 || spec.native?.name !== NATIVE_NAME || spec.overlay?.name !== OVERLAY_NAME ||
       !Number.isInteger(spec.controlAbi) || spec.controlAbi !== 1 ||
       typeof spec.revision !== 'string' || spec.revision.length > 100) throw fail('鸣潮本地组件清单不兼容。');
-  if (!isTarget(spec.targetExe, selectedRoot) || canonical(spec.targetExe) !== canonical(exePath)) throw fail('鸣潮本地插件的构建目标与当前选择的游戏目录不同；请按当前程序路径构建并打包插件，本次未安装。');
+  if (!targetTail(exePath) || targetTail(spec.targetExe) !== targetTail(exePath)) throw fail('鸣潮本地插件的构建目标与当前游戏不是同一个可执行文件；本次未安装。');
   const result = {
     revision: spec.revision, controlAbi: spec.controlAbi, targetExe: spec.targetExe,
     native: { name: NATIVE_NAME, hash: spec.native.sha256, source: pinned(path.join(bundleRoot, NATIVE_NAME), spec.native.sha256) },
@@ -76,7 +97,7 @@ function validateInstall(config, bundle, old) {
   if (!isTarget(config.exePath, config.gameDir) || !isRoot(config.gameDir) || config.route !== 'native' || config.api !== 'dxgi' || config.apiLabel !== 'DirectX 12' || config.bitness !== 64) {
     throw fail('当前鸣潮优化版仅支持已配置的鸣潮 Native DLSS / DirectX 12 路线。');
   }
-  if (!bundle || bundle.controlAbi !== 1 || canonical(bundle.targetExe) !== canonical(config.exePath)) throw fail('鸣潮本地组件缺失或构建目标不匹配。');
+  if (!bundle || bundle.controlAbi !== 1 || targetTail(bundle.targetExe) !== targetTail(config.exePath)) throw fail('鸣潮本地组件缺失或构建目标不匹配。');
   if (old && (old.route !== 'native' || canonical(journal.safePath(config.gameDir, old.game.exe)) !== canonical(config.exePath))) {
     throw fail('现有鸣潮安装路线不同；为保留原文件，本次未进行自动路线切换。');
   }
@@ -171,6 +192,13 @@ async function install(config, bundle, old, log = () => {}) {
         if (key === 'loader') { manifest.reshade.installedByUs = true; manifest.reshade.file = 'dxgi.dll'; }
       }
     }
+    // Repairing while DLSS5 was switched off leaves our renamed loader next to
+    // the restored one. Once the loader is back, that stale copy is ours to
+    // remove; a foreign file is never touched.
+    const offLoader = path.join(exeDir, LOADER_OFF_NAME);
+    if (fs.existsSync(path.join(exeDir, LOADER_NAME)) && fs.existsSync(offLoader)) {
+      try { if (sha256(offLoader) === COMPONENTS.loader.hash) await fs.promises.unlink(offLoader); } catch { /* locked: harmless */ }
+    }
     for (const item of [bundle.native, bundle.overlay]) {
       await core.copyTracked(manifest, config.gameDir, item.source, path.join(exeDir, item.name), { kind: 'addon' });
       log({ code: 'addonInstalled', params: { name: item.name === NATIVE_NAME ? '鸣潮优化版 DLSS 5' : '鸣潮 F8 优化面板' } });
@@ -198,6 +226,73 @@ async function install(config, bundle, old, log = () => {}) {
     return manifest;
   });
 }
+function loaderPaths(exePath) {
+  const dir = path.dirname(exePath);
+  return {
+    dir, on: path.join(dir, LOADER_NAME), off: path.join(dir, LOADER_OFF_NAME),
+    ini: path.join(dir, 'ReShade.ini')
+  };
+}
+// One read-only snapshot for the details sheet: which file the loader lives in,
+// whether the add-ons are still there, and the plugin's own NR switch.
+function powerState(exePath) {
+  if (typeof exePath !== 'string' || !path.isAbsolute(exePath)) return null;
+  const p = loaderPaths(exePath);
+  const on = fs.existsSync(p.on), off = fs.existsSync(p.off);
+  let pinned = false;
+  if (on) { try { pinned = sha256(p.on) === COMPONENTS.loader.hash; } catch { pinned = false; } }
+  const addons = fs.existsSync(path.join(p.dir, NATIVE_NAME)) && fs.existsSync(path.join(p.dir, OVERLAY_NAME));
+  const nrValue = ini.getIni(ini.readText(p.ini), 'RenoDX.DLSS5', 'NeuralUplift');
+  const nr = nrValue === null ? null : nrValue !== '0';
+  let state;
+  if (!on && !off) state = 'missing';
+  else if (!on) state = 'disabled';
+  else if (!pinned || !addons || nr === null) state = 'partial';
+  else state = nr ? 'enabled' : 'nr-off';
+  return { state, loader: !on && !off ? 'missing' : on ? (pinned ? 'on' : 'foreign') : 'off', nr, addons };
+}
+function setPower(exePath, action) {
+  if (!['on', 'off', 'nroff', 'nron'].includes(action)) throw fail('未知的 DLSS5 开关操作。', 'errWuWaSwitch');
+  const p = loaderPaths(exePath);
+  if (action === 'off') {
+    if (!fs.existsSync(p.on)) {
+      // Already off, or never installed - both are a no-op, not a failure.
+      if (fs.existsSync(p.off)) return powerState(exePath);
+      throw fail('找不到 dxgi.dll，鸣潮 DLSS5 可能尚未安装。', 'errWuWaLoaderMissing');
+    }
+    if (sha256(p.on) !== COMPONENTS.loader.hash) {
+      throw fail('当前 dxgi.dll 不是本项目的 ReShade 加载器（可能被其他模组占用），为避免破坏其他模组，本次未做任何修改。', 'errWuWaLoaderForeign');
+    }
+    if (fs.existsSync(p.off)) {
+      if (sha256(p.off) !== COMPONENTS.loader.hash) throw fail('dxgi.dll.dlss5-off 不是本项目的加载器，本次未做任何修改。', 'errWuWaLoaderForeign');
+      fs.unlinkSync(p.off);
+    }
+    fs.renameSync(p.on, p.off);
+  } else if (action === 'on') {
+    if (!fs.existsSync(p.on)) {
+      if (!fs.existsSync(p.off)) throw fail('找不到 dxgi.dll 和 dxgi.dll.dlss5-off，请先用“安装 / 修复”恢复。', 'errWuWaLoaderMissing');
+      if (sha256(p.off) !== COMPONENTS.loader.hash) throw fail('dxgi.dll.dlss5-off 不是本项目的加载器，本次未做任何修改。', 'errWuWaLoaderForeign');
+      fs.renameSync(p.off, p.on);
+    } else {
+      if (sha256(p.on) !== COMPONENTS.loader.hash) throw fail('当前 dxgi.dll 不是本项目的 ReShade 加载器（可能被其他模组占用），本次未做任何修改。', 'errWuWaLoaderForeign');
+      if (fs.existsSync(p.off) && sha256(p.off) === COMPONENTS.loader.hash) fs.unlinkSync(p.off);
+    }
+    if (fs.existsSync(p.ini)) setNrValue(p, '1');
+  } else {
+    if (!fs.existsSync(p.on)) throw fail('DLSS5 当前处于完全关闭状态；请先开启，再单独切换 NR。', 'errWuWaLoaderMissing');
+    if (!fs.existsSync(p.ini)) throw fail('找不到 ReShade.ini，请先用“安装 / 修复”恢复。', 'errWuWaLoaderMissing');
+    setNrValue(p, action === 'nroff' ? '0' : '1');
+  }
+  return powerState(exePath);
+}
+function setNrValue(p, value) {
+  const before = ini.readText(p.ini);
+  const text = ini.setIni(before, 'RenoDX.DLSS5', 'NeuralUplift', value);
+  if (text === before) return;
+  // ReShade.ini can carry a read-only attribute from an older install.
+  try { fs.chmodSync(p.ini, 0o666); } catch { /* absent is impossible here */ }
+  fs.writeFileSync(p.ini, text, 'utf8');
+}
 function removeIniKey(text, section, key) {
   const newline = text.includes('\r\n') ? '\r\n' : '\n'; let current = '';
   return text.split(/\r?\n/).filter(line => {
@@ -208,7 +303,7 @@ function removeIniKey(text, section, key) {
 }
 async function restore(gameDir, bundle, old, log = () => {}, saveProfile = async () => {}) {
   const exePath = journal.safePath(gameDir, old.game.exe), exeDir = path.dirname(exePath);
-  if (!isTarget(exePath, gameDir) || old.route !== 'native' || !bundle || canonical(bundle.targetExe) !== canonical(exePath)) throw fail('鸣潮插件备份或本地组件不兼容，本次未还原。');
+  if (!isTarget(exePath, gameDir) || old.route !== 'native' || !bundle || targetTail(bundle.targetExe) !== targetTail(exePath)) throw fail('鸣潮插件备份或本地组件不兼容，本次未还原。');
   const known = new Set([...OLD_NATIVE, ...OLD_OVERLAYS, bundle.native.hash, bundle.overlay.hash, ...(bundle.previousNative || []), ...(bundle.previousOverlay || [])]);
   const managed = new Set([...(old.added || []), ...(old.replaced || []).map(item => item.rel), old.labOverlay?.rel].filter(rel => typeof rel === 'string').map(canonical));
   const addons = fs.readdirSync(exeDir).filter(name => /^(?:renodx-dlss|dlss5-lab-overlay).*\.addon64$/i.test(name)).map(name => path.join(exeDir, name))
@@ -216,6 +311,19 @@ async function restore(gameDir, bundle, old, log = () => {}, saveProfile = async
   for (const file of addons) if (!known.has(sha256(file))) throw fail('鸣潮插件已被其他程序修改，本次未删除或还原。');
   return journal.transaction(gameDir, async () => {
     await saveProfile();
+    // Uninstalling while DLSS5 was switched off must not leave our renamed
+    // loader behind. This restore deliberately keeps ReShade installed, so the
+    // loader goes back under its real name; a file that is not our pinned
+    // build is never touched.
+    const onLoader = path.join(exeDir, LOADER_NAME), offLoader = path.join(exeDir, LOADER_OFF_NAME);
+    if (fs.existsSync(offLoader)) {
+      try {
+        if (sha256(offLoader) === COMPONENTS.loader.hash) {
+          if (fs.existsSync(onLoader)) await fs.promises.unlink(offLoader);
+          else await fs.promises.rename(offLoader, onLoader);
+        }
+      } catch { /* locked: an install/repair still cleans the stale copy */ }
+    }
     for (const file of addons) { await journal.capture(gameDir, file); await fs.promises.unlink(file); log({ code: 'deleted', params: { rel: path.relative(gameDir, file) } }); }
     const state = old.wuwaIntegration || {}, cfg = path.join(exeDir, 'ReShade.ini');
     const before = ini.readText(cfg); let text = before;
@@ -237,4 +345,4 @@ async function restore(gameDir, bundle, old, log = () => {}, saveProfile = async
     return true;
   });
 }
-module.exports = { TARGET_RELATIVE, targetFor, isTarget, isRoot, plan, validateInstall, configured, install, restore };
+module.exports = { TARGET_RELATIVE, targetFor, isTarget, isRoot, plan, validateInstall, configured, install, restore, loaderPaths, powerState, setPower };

@@ -1567,6 +1567,15 @@ ipcMain.handle('details', async (_event, dir) => {
   const hasNativeDlss = installRoutes.nativeDlssPresent(scan);
   const files = [...scan.dlssFiles, ...scan.streamlineFiles]
     .map((f) => ({ rel: f.rel, name: f.name, version: f.version }));
+  // The WuWa sheet shows a DLSS5 on/off panel, but only while our pinned
+  // integration is actually installed - a restored manifest keeps its route,
+  // so the flag, not the route, decides whether the switch is offered.
+  const wuwaSwitch = wuwa.isTarget(scan.chosen?.path, dir) ? wuwa.powerState(scan.chosen.path) : null;
+  if (wuwaSwitch) {
+    let manifest = null;
+    try { manifest = backends.readManifest(dir); } catch { /* install/restore report a broken manifest */ }
+    wuwaSwitch.installed = Boolean(manifest && manifest.route === 'native' && manifest.wuwaIntegration && !manifest.wuwaIntegration.restored);
+  }
   return {
     ok: Boolean(scan.chosen),
     reason: scan.chosen ? null : (scan.emptyReason || null),
@@ -1585,6 +1594,7 @@ ipcMain.handle('details', async (_event, dir) => {
     optiscaler: scan.install && scan.install.optiscaler,
     recommendedRoute: wuwa.isTarget(scan.chosen?.path, dir) ? 'native' : installRoutes.recommendedRoute(scan),
     wuwaIntegration: wuwa.isTarget(scan.chosen?.path, dir),
+    wuwaSwitch,
     exes: scan.exeCandidates.map((e) => ({
       rel: e.rel, path: e.path, apiLabel: e.apiLabel, api: e.api,
       bitness: e.bitness, size: e.size, via: e.via,
@@ -1905,4 +1915,28 @@ ipcMain.handle('restore', (event, dir) => exclusiveMutation(async () => {
   } catch (err) {
     return { ok: false, code: err.code, message: err.message };
   }
+}));
+
+// DLSS5 on/off for the pinned WuWa integration. This never touches the backup
+// journal: "off" only renames the loader we installed, and "nroff" only flips
+// the plugin's own NeuralUplift value. Install and restore keep working exactly
+// as before, and a foreign dxgi.dll is refused instead of renamed.
+ipcMain.handle('wuwa-switch', (_event, dir, action) => exclusiveMutation(async () => {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir) || !['on', 'off', 'nroff', 'nron'].includes(action)) {
+    return { ok: false, code: 'errWuWaSwitch', message: '未知的 DLSS5 开关操作。' };
+  }
+  let old = null;
+  try { old = backends.readManifest(dir); } catch { old = null; }
+  if (!old || old.route !== 'native' || !old.wuwaIntegration || old.wuwaIntegration.restored) {
+    return { ok: false, code: 'errWuWaNotInstalled', message: '没有找到鸣潮 DLSS5 的安装记录，请先用“安装”部署。' };
+  }
+  const exe = journal.safePath(dir, old.game.exe);
+  if (!wuwa.isTarget(exe, dir) || !fs.existsSync(exe)) {
+    return { ok: false, code: 'errWuWaNotInstalled', message: '鸣潮主程序与安装记录不一致，请重新安装。' };
+  }
+  if (fs.existsSync(journal.pendingPath(dir))) {
+    return { ok: false, code: 'errBackendRecovery', message: '上一次操作未完成，请先用“卸载鸣潮插件”恢复原始文件。' };
+  }
+  await guards.assertGameClosed(dir, exe);
+  return { ok: true, ...wuwa.setPower(exe, action) };
 }));

@@ -977,6 +977,40 @@ select option { background: var(--panel); color: var(--text); }
 .filerow .f { color: var(--muted); font-family: Consolas, monospace; word-break: break-all; }
 .filerow .v { color: var(--dim); white-space: nowrap; }
 
+/* DLSS5 on/off, shown only for the pinned WuWa integration. */
+.wuwa-power {
+  margin-top: 18px; padding: 16px 18px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line); background: var(--panel-2);
+}
+.wuwa-power-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wuwa-power-title { font-size: 13px; font-weight: 700; letter-spacing: .2px; }
+.wuwa-state {
+  font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+  background: var(--glass); color: var(--muted); white-space: nowrap;
+}
+.wuwa-state.on { color: var(--accent-2); background: var(--accent-soft); }
+.wuwa-state.warn { color: #b8791a; background: rgba(240, 170, 70, .16); }
+.wuwa-state.bad { color: #d4574f; background: rgba(226, 90, 90, .14); }
+/* The light-theme greens go muddy on the near-black panel. */
+:root[data-theme="dark"] .wuwa-state.on { color: #8fe03a; }
+:root[data-theme="dark"] .wuwa-state.warn { color: #f0b45a; }
+:root[data-theme="dark"] .wuwa-state.bad { color: #ff8b84; }
+.wuwa-power-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.wuwa-power-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.btn-wuwa {
+  padding: 10px 16px; border-radius: 10px; border: 1px solid var(--stroke);
+  background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .1s ease;
+}
+.btn-wuwa:hover:not(:disabled) { border-color: var(--accent); }
+.btn-wuwa:active:not(:disabled) { transform: translateY(1px); }
+.btn-wuwa.accent {
+  background: linear-gradient(160deg, var(--accent), var(--accent-2));
+  border-color: transparent; color: #0b1405;
+}
+.btn-wuwa:disabled { opacity: .45; cursor: default; }
+.wuwa-power-hint { margin: 10px 0 0; font-size: 11px; color: var(--dim); }
+
 .sheet-actions { display: flex; gap: 10px; align-items: center; margin-top: 20px; }
 .btn-install {
   flex: 1;

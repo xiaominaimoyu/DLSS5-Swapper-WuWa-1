@@ -20,6 +20,8 @@
     "payload:upstream": "node scripts/collect-payload.js",
     "wuwa:stage": "node scripts/stage-package.js",
     "wuwa:build": "node scripts/build-portable.js",
+    "uninstaller:build": "node scripts/build-uninstaller.js",
+    "uninstaller:verify": "node scripts/verify-uninstaller.js",
     "wuwa:verify": "node scripts/verify-package.js"
   },
   "author": "Rakan Alkhaldi",

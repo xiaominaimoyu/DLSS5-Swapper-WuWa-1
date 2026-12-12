@@ -857,6 +857,34 @@ async function fillSheetCommunity(g, dir) {
   if (open) open.onclick = () => { closeSheet(); show('community'); window.communityUi?.openCard?.(card.key); };
 }
 
+function wuwaPowerPanel(d) {
+  const s = d.wuwaSwitch;
+  if (!s || !s.installed) return '';
+  const active = s.state === 'enabled' || s.state === 'nr-off';
+  const labels = { enabled: '已开启', 'nr-off': '已开启 · NR 已关', disabled: '已完全关闭', partial: '需要修复', missing: '未安装' };
+  const tones = { enabled: 'on', 'nr-off': 'warn', disabled: 'off', partial: 'bad', missing: 'bad' };
+  const notes = {
+    enabled: 'dxgi.dll 已加载，原生插件与 F8 面板就绪。',
+    'nr-off': 'dxgi.dll 已加载；NR 已关闭，F8 面板仍然可用。',
+    disabled: 'dxgi.dll 已停用，游戏按原版启动；文件仍在，随时可以开回来。',
+    partial: '加载器或插件文件不完整，请先用“安装 / 修复”恢复后再切换。',
+    missing: '没有找到加载器文件，请先用“安装 / 修复”恢复。'
+  };
+  const canToggle = active || s.state === 'disabled';
+  return `<div class="wuwa-power">
+    <div class="wuwa-power-head">
+      <span class="wuwa-power-title">DLSS5 开关</span>
+      <span class="wuwa-state ${tones[s.state] || 'off'}">${labels[s.state] || '无法识别'}</span>
+    </div>
+    <p class="wuwa-power-note">${notes[s.state] || ''}</p>
+    <div class="wuwa-power-actions">
+      <button class="btn-wuwa${active ? '' : ' accent'}" id="doWuwaToggle"${canToggle ? '' : ' disabled'}>${active ? '关闭 DLSS5' : '开启 DLSS5'}</button>
+      <button class="btn-wuwa" id="doWuwaNr"${active ? '' : ' disabled'}>${s.nr === false ? '恢复 NR' : '仅关闭 NR（保留 F8 面板）'}</button>
+    </div>
+    <p class="wuwa-power-hint">切换前请完全退出游戏和启动器。完全关闭只改文件名，不删除文件。</p>
+  </div>`;
+}
+
 async function openSheet(dir, keepLog = false) {
   if (jobRunning) return;
   const g = state.games.find((x) => x.dir === dir);
@@ -929,6 +957,8 @@ async function openSheet(dir, keepLog = false) {
       ${d.files.length ? `<div class="filelist">${d.files.map((f) =>
         `<div class="filerow"><span class="f">${esc(f.rel)}</span><span class="v">${esc(f.version || '—')}</span></div>`).join('')}</div>` : ''}
 
+      ${wuwaPowerPanel(d)}
+
       <div class="sheet-actions">
         <button class="btn-install" id="doInstall"${d.ok && pick && !pick.installIssue && routesFor(pick).length ? '' : ' disabled'}>${installLabel(d, pick, dir)}</button>
         <button class="btn-restore" id="doRestore"${d.hasBackup ? '' : ' disabled'}>${d.wuwaIntegration ? '卸载鸣潮插件' : t('restore')}</button>
@@ -997,6 +1027,13 @@ async function openSheet(dir, keepLog = false) {
   };
   $('doInstall').onclick = () => runJob('install', dir);
   $('doRestore').onclick = () => runJob('restore', dir);
+  if (d.wuwaSwitch && d.wuwaSwitch.installed) {
+    const s = d.wuwaSwitch;
+    const toggle = $('doWuwaToggle');
+    if (toggle) toggle.onclick = () => runWuwaPower(dir, s.state === 'enabled' || s.state === 'nr-off' ? 'off' : 'on');
+    const nr = $('doWuwaNr');
+    if (nr) nr.onclick = () => runWuwaPower(dir, s.nr === false ? 'nron' : 'nroff');
+  }
 }
 
 function wireExePicker(dir) {
@@ -1090,6 +1127,29 @@ async function runJob(kind, dir) {
     // the manifest so Restore originals becomes available immediately.
     setTimeout(() => { if (sheetGame?.dir === dir) openSheet(dir, true); }, 250);
   }
+}
+
+async function runWuwaPower(dir, action) {
+  if (jobRunning) return;
+  jobRunning = true;
+  ['doInstall', 'doRestore', 'doWuwaToggle', 'doWuwaNr'].forEach(id => { const b = $(id); if (b) b.disabled = true; });
+  document.querySelectorAll('#sheet select, #exeSelect, #sheetClose').forEach(e => { e.disabled = true; });
+  jobLog(action === 'off' ? '--- 正在关闭 DLSS5 ---' : action === 'on' ? '--- 正在开启 DLSS5 ---' : '--- 正在切换 NR ---');
+  let res;
+  try { res = await window.lab.wuwaSwitch(dir, action); }
+  catch (error) { res = { ok: false, message: error.message }; }
+  jobRunning = false;
+  if (res && res.ok) {
+    const labels = { enabled: '已开启', 'nr-off': '已开启 · NR 已关', disabled: '已完全关闭', partial: '需要修复', missing: '未安装' };
+    jobLog('DLSS5 状态：' + (labels[res.state] || res.state));
+    log('DLSS5 ' + (action === 'off' ? 'off' : action === 'on' ? 'on' : action === 'nroff' ? 'NR off' : 'NR on') + ': ' + dir);
+  } else {
+    const translated = res && res.code && t(res.code);
+    const message = res && (res.message || res.code) || 'unknown';
+    jobLog('failed: ' + (translated && translated !== res.code ? translated : message));
+    if (res && res.message && translated && translated !== res.code && res.message !== res.code) jobLog(res.message);
+  }
+  if (sheetGame?.dir === dir) await openSheet(dir, true);
 }
 
 function closeSheet() {

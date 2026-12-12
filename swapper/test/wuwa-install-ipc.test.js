@@ -96,6 +96,17 @@ test('production recognition requires an explicitly selected root and the full c
   assert.equal(realWuwa.isTarget(path.join(root, 'OtherGame/Client/Binaries/Win64/Client-Win64-Shipping.exe'), root), false);
   assert.equal(realWuwa.isTarget(path.join(root, 'Wuthering Waves Game/Client/Binaries/Win64/../Client-Win64-Shipping.exe'), root), false);
 });
+test('recognition accepts the Unreal root itself, which is what folder discovery hands back', () => {
+  const parent = path.resolve('sample-game-root');
+  const unreal = path.join(parent, 'Wuthering Waves Game');
+  const exe = path.join(unreal, 'Client', 'Binaries', 'Win64', 'Client-Win64-Shipping.exe');
+  assert.equal(realWuwa.targetFor(unreal), exe);
+  assert.equal(realWuwa.isTarget(exe, unreal), true);
+  assert.equal(realWuwa.isTarget(exe, parent), true);
+  assert.equal(realWuwa.isTarget(exe.toLowerCase(), unreal), true);
+  assert.equal(realWuwa.isTarget(path.join(unreal, 'Client/Binaries/Win64/Other-Shipping.exe'), unreal), false);
+  assert.equal(realWuwa.isTarget(path.join(unreal, 'Client/Binaries/Win64/../Client-Win64-Shipping.exe'), unreal), false);
+});
 test('actual install IPC fresh install adds only managed components, seeds defaults, and keeps game originals', async t => {
   const f = fixture(t), result = await f.invoke();
   assert.equal(result.ok, true); assert.equal(f.calls.guard, 2); assert.equal(f.calls.downloads, 0);
@@ -136,8 +147,15 @@ test('payload hash failure is caught before guard and game writes', async t => {
   const f = fixture(t); fs.appendFileSync(path.join(f.bundleDir, f.spec.native.name), 'tamper');
   assert.equal((await f.invoke()).ok, false); assert.equal(f.calls.guard, 0); assert.equal(fs.existsSync(core.backupRoot(f.gameDir)), false); f.verifyProtected();
   fs.writeFileSync(path.join(f.bundleDir, f.spec.native.name), f.bytes.native);
-  f.spec.targetExe = path.join(f.root, 'another-root', f.wuwa.TARGET_RELATIVE); f.writeSpec();
+  f.spec.targetExe = path.join(f.root, 'another-root', f.wuwa.TARGET_RELATIVE.replace('Client-Win64-Shipping.exe', 'Other-Shipping.exe')); f.writeSpec();
   assert.equal((await f.invoke()).ok, false); assert.equal(f.calls.guard, 0); assert.equal(fs.existsSync(core.backupRoot(f.gameDir)), false); f.verifyProtected();
+});
+test('a bundle built for a different drive or parent folder still installs, because only the in-tree position is pinned', async t => {
+  const f = fixture(t);
+  f.spec.targetExe = path.join(f.root, 'another-root', 'Wuthering Waves Game', 'Client', 'Binaries', 'Win64', 'Client-Win64-Shipping.exe'); f.writeSpec();
+  assert.equal((await f.invoke()).ok, true);
+  for (const key of ['native', 'overlay']) assert.equal(hashFile(path.join(f.exeDir, f.spec[key].name)), f.spec[key].sha256);
+  f.verifyProtected();
 });
 test('copy failure rolls back real transaction and keeps previous configuration and manifest', async t => {
   const f = fixture(t); assert.equal((await f.invoke()).ok, true);
@@ -197,4 +215,62 @@ test('actual custom Restore retains current game SR bytes and historical SR back
   assert.equal((await f.handlers.get('restore')(f.event, f.gameDir)).ok, false);
   assert.equal((await f.invoke()).ok, true); assert.equal(ini.getIni(fs.readFileSync(cfg, 'utf8'), 'RenoDX.DLSS5', 'NRResolutionScale'), '0.67');
   assert.equal(JSON.stringify(f.backends.readManifest(f.gameDir).replaced), JSON.stringify(old.replaced)); f.verifyProtected();
+});
+test('actual DLSS5 switch IPC turns the pinned integration off and on without touching the manifest or game originals', async t => {
+  const f = fixture(t); assert.equal((await f.invoke()).ok, true);
+  const loader = path.join(f.exeDir, 'dxgi.dll'), off = path.join(f.exeDir, 'dxgi.dll.dlss5-off');
+  const cfg = path.join(f.exeDir, 'ReShade.ini'), manifestFile = path.join(core.backupRoot(f.gameDir), 'manifest.json');
+  const manifestBefore = fs.readFileSync(manifestFile);
+  const switchTo = action => f.handlers.get('wuwa-switch')(f.event, f.gameDir, action);
+
+  let result = await switchTo('off');
+  assert.equal(result.ok, true); assert.equal(result.state, 'disabled');
+  assert.equal(fs.existsSync(loader), false); assert.equal(hashFile(off), hashBytes(f.bytes.loader));
+  assert.deepEqual(fs.readFileSync(manifestFile), manifestBefore); f.verifyProtected();
+
+  const details = await f.handlers.get('details')(f.event, f.gameDir);
+  assert.equal(details.wuwaSwitch.installed, true); assert.equal(details.wuwaSwitch.state, 'disabled');
+
+  result = await switchTo('on');
+  assert.equal(result.ok, true); assert.equal(result.state, 'enabled');
+  assert.equal(hashFile(loader), hashBytes(f.bytes.loader)); assert.equal(fs.existsSync(off), false);
+
+  result = await switchTo('nroff');
+  assert.equal(result.state, 'nr-off');
+  let text = fs.readFileSync(cfg, 'utf8');
+  assert.equal(ini.getIni(text, 'RenoDX.DLSS5', 'NeuralUplift'), '0');
+  assert.equal(ini.getIni(text, 'RenoDX.DLSS5', 'NRResolutionScale'), defaults.NRResolutionScale);
+  result = await switchTo('nron');
+  assert.equal(result.state, 'enabled'); assert.equal(ini.getIni(fs.readFileSync(cfg, 'utf8'), 'RenoDX.DLSS5', 'NeuralUplift'), '1');
+  // A repair while switched off must bring the loader back and drop our stale
+  // renamed copy instead of leaving both files behind.
+  assert.equal((await switchTo('off')).ok, true);
+  assert.equal((await f.invoke()).ok, true);
+  assert.equal(fs.existsSync(loader), true); assert.equal(fs.existsSync(off), false);
+  f.verifyProtected();
+});
+test('actual DLSS5 switch refuses a foreign loader and a running game, and disappears after uninstall', async t => {
+  const f = fixture(t); assert.equal((await f.invoke()).ok, true);
+  const loader = path.join(f.exeDir, 'dxgi.dll'), off = path.join(f.exeDir, 'dxgi.dll.dlss5-off');
+  const switchTo = action => f.handlers.get('wuwa-switch')(f.event, f.gameDir, action);
+
+  f.running.value = true;
+  assert.equal((await switchTo('off')).code, 'errGameRunning');
+  assert.equal(fs.existsSync(loader), true); f.running.value = false;
+
+  fs.writeFileSync(loader, 'foreign loader');
+  const refused = await switchTo('off');
+  assert.equal(refused.ok, false); assert.equal(refused.code, 'errWuWaLoaderForeign');
+  assert.equal(fs.readFileSync(loader, 'utf8'), 'foreign loader'); assert.equal(fs.existsSync(off), false);
+
+  fs.writeFileSync(loader, f.bytes.loader);
+  assert.equal((await switchTo('off')).ok, true);
+  assert.equal((await f.handlers.get('restore')(f.event, f.gameDir)).ok, true);
+  // The uninstall keeps ReShade installed, so the renamed loader has to come
+  // back under its real name instead of surviving as a dead copy.
+  assert.equal(hashFile(loader), hashBytes(f.bytes.loader)); assert.equal(fs.existsSync(off), false);
+  const details = await f.handlers.get('details')(f.event, f.gameDir);
+  assert.equal(details.wuwaSwitch.installed, false);
+  assert.equal((await switchTo('on')).ok, false);
+  f.verifyProtected();
 });

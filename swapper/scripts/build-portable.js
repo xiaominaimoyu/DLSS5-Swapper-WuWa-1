@@ -19,13 +19,14 @@ async function main() {
   const { build, Platform } = require('electron-builder');
   process.env.ELECTRON_BUILDER_CACHE ||= path.join(root, 'build-local/electron-builder-cache');
   process.env.ELECTRON_CACHE ||= path.join(root, 'build-local/electron-cache');
-  console.log(JSON.stringify(await build({ projectDir: root, targets: Platform.WINDOWS.createTarget('portable'), config: {
+  console.log(JSON.stringify(await build({ projectDir: root, targets: Platform.WINDOWS.createTarget(['portable', 'nsis']), config: {
     electronVersion: '33.4.11', directories: { output },
     ...(electronDist ? { electronDist } : {}),
     files: ['main.js', 'preload.js', 'overlay-preload.js', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'src/**/*', 'assets/**/*', 'package.json'],
     extraResources: [{ from: path.join(resources, 'payload'), to: 'payload', filter: ['**/*'] }, { from: path.join(resources, 'overlay'), to: 'overlay', filter: ['**/*'] }],
-    win: { target: ['portable'], icon: path.join(root, 'app_iocn.png'), ...(args['skip-executable-edit'] === 'true' ? { signAndEditExecutable: false } : {}) },
-    portable: { artifactName: 'DLSS5-Swapper-${version}-wuwa-${arch}.${ext}', unpackDirName: 'DLSS5-Swapper-WuWa' }
+    win: { target: ['portable', 'nsis'], icon: path.join(root, 'app_iocn.png'), ...(args['skip-executable-edit'] === 'true' ? { signAndEditExecutable: false } : {}) },
+    portable: { artifactName: 'DLSS5-Swapper-${version}-wuwa-${arch}.${ext}', unpackDirName: 'DLSS5-Swapper-WuWa' },
+    nsis: { artifactName: 'DLSS5-Swapper-Setup-${version}-wuwa-${arch}.${ext}' }
   } })));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

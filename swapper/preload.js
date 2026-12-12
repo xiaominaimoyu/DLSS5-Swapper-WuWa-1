@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('lab', {
   addonSave: (entry) => ipcRenderer.invoke('addon-save', entry),
   addonRemove: (file) => ipcRenderer.invoke('addon-remove', file),
   restoreGame: (dir) => ipcRenderer.invoke('restore', dir),
+  wuwaSwitch: (dir, action) => ipcRenderer.invoke('wuwa-switch', dir, action),
   onJob: (handler) => ipcRenderer.on('job', (_e, event) => handler(event)),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return null; } }
 });
